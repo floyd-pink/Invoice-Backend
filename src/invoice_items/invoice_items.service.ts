@@ -16,9 +16,14 @@ import { InvoiceCalculationService } from './services/invoice-calculation.servic
 import { PaymentMethod } from 'src/payments/entities/invoicePayments.entity';
 import { PlanEnforcementService } from 'src/plans/plan-enforcement.service';
 import { PlanFeature } from 'src/plans/enum/plan-feature.enum';
+import { GetInvoicesDto } from './dto/get_invoices.dto';
+import * as PDFDocument from 'pdfkit';
+import { PassThrough } from 'node:stream';
 @Injectable()
 export class InvoiceItemsService {
   constructor(
+    @InjectRepository(InvoiceEntity)
+    private readonly invoiceRepository: Repository<InvoiceEntity>,
     @InjectRepository(BusinessEntity)
     private readonly businessRepository: Repository<BusinessEntity>,
 
@@ -31,7 +36,28 @@ export class InvoiceItemsService {
 
     private readonly planEnforcementService: PlanEnforcementService,
   ) {}
-
+  private async getBusinessAndValidateOwner(
+    businessId: string,
+    userId: number,
+  ): Promise<BusinessEntity> {
+    const business = await this.businessRepository.findOne({
+      where: {
+        business_id: businessId,
+      },
+      relations: {
+        owner: true,
+      },
+    });
+    if (!business) {
+      throw new NotFoundException('Business not found');
+    }
+    if (!business.owner || business.owner.id !== userId) {
+      throw new ForbiddenException(
+        'You are not allowed to create invoice for this business',
+      );
+    }
+    return business;
+  }
   async createInvoice(
     payload: CreateInvoiceDto,
     businessId: string,
@@ -144,5 +170,167 @@ export class InvoiceItemsService {
     } finally {
       await queryRunner.release();
     }
+  }
+
+  async getInvoices(businessId: string, userId: number, query: GetInvoicesDto) {
+    const business = await this.getBusinessAndValidateOwner(businessId, userId);
+
+    const page = Math.max(1, Number(query.page || 1));
+    const limit = Math.max(1, Number(query.limit || 20));
+    const skip = (page - 1) * limit;
+
+    const invoices = await this.invoiceRepository.find({
+      where: {
+        businessId: business.business_id,
+        ...(query.customerId ? { customerId: query.customerId } : {}),
+      },
+      relations: { customer: true },
+      order: { invoiceDate: 'DESC', id: 'DESC' },
+      skip,
+      take: limit + 1,
+    });
+    if (!invoices || invoices.length === 0) {
+      return {
+        data: [],
+        page,
+        limit,
+        hasNextPage: false,
+      };
+    }
+    const hasNextPage = invoices.length > limit;
+    const pageInvoices = hasNextPage ? invoices.slice(0, limit) : invoices;
+
+    const data = pageInvoices.map((invoice) => ({
+      invoiceNumber: invoice.invoiceNumber,
+      totalPaidAmount: invoice.paidAmount,
+      dueAmount: invoice.dueAmount,
+      invoiceDetails: {
+        id: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        status: invoice.status,
+        invoiceDate: invoice.invoiceDate,
+        dueDate: invoice.dueDate,
+        totalAmount: invoice.totalAmount,
+      },
+      customerDetails: {
+        id: invoice.customer?.customer_id ?? invoice.customerId,
+        name: invoice.customer?.customer_name ?? null,
+        email: invoice.customer?.customer_email ?? null,
+        phone: invoice.customer?.customer_phone ?? null,
+      },
+    }));
+    return {
+      data,
+      page,
+      limit,
+      hasNextPage,
+    };
+  }
+  async getInvoiceById(invoiceId: string, businessId: string, userId: number) {
+    const business = await this.getBusinessAndValidateOwner(businessId, userId);
+    const invoice = await this.invoiceRepository.findOne({
+      where: {
+        id: invoiceId,
+        businessId: business.business_id,
+      },
+      relations: {
+        customer: true,
+        invoiceItems: true,
+        invoicePayments: true,
+      },
+    });
+    if (!invoice) {
+      throw new NotFoundException('Invoice not found');
+    }
+    const data = {
+      BusinessName: business.business_name,
+      invoiceDetails: {
+        id: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        status: invoice.status,
+        invoiceDate: invoice.invoiceDate,
+        dueDate: invoice.dueDate,
+        totalAmount: invoice.totalAmount,
+        paidAmount: invoice.paidAmount,
+        dueAmount: invoice.dueAmount,
+      },
+      customerDetails: {
+        id: invoice.customer.customer_id,
+        name: invoice.customer.customer_name,
+        email: invoice.customer.customer_email,
+        phone: invoice.customer.customer_phone,
+      },
+      InvoiceItems: {
+        data: invoice.invoiceItems.map((item) => ({
+          id: item.id,
+          itemName: item.itemName,
+          itemQuantity: item.itemQuantity,
+          unitPrice: item.unitPrice,
+          totalUnitPrice: item.totalUnitPrice,
+        })),
+      },
+      InvoicePayments: {
+        paymentHistory: invoice.invoicePayments.map((payment) => ({
+          paymentId: payment.paymentId,
+          amountPaid: payment.amountPaid,
+          paymentMethod: payment.paymentMethod,
+          paymentReference: payment.paymentReference,
+          receivedAt: payment.receivedAt,
+        })),
+      },
+    };
+    return {
+      message: 'Invoice retrieved successfully',
+      data,
+    };
+  }
+
+  async getInvoicePdf(invoiceId: string, businessId: string, userId: number) {
+    const business = await this.getBusinessAndValidateOwner(businessId, userId);
+
+    const dataReceived = await this.getInvoiceById(
+      invoiceId,
+      business.business_id,
+      userId,
+    );
+    if (!dataReceived.data) {
+      throw new NotFoundException('Invoice not found');
+    }
+
+    const stream = new PassThrough();
+    const pdf = new PDFDocument({ size: 'A4', margin: 50 });
+
+    pdf.on('error', (error) => stream.destroy(error));
+    pdf.pipe(stream);
+
+    pdf.fontSize(20).text('Invoice');
+    pdf.moveDown();
+    pdf
+      .fontSize(11)
+      .text(
+        `Invoice number: ${dataReceived.data.invoiceDetails.invoiceNumber}`,
+      );
+    pdf.text(`Business: ${dataReceived.data.BusinessName}`);
+    pdf.text(`Customer: ${dataReceived.data.customerDetails.name}`);
+    pdf.text(`Customer Phone: ${dataReceived.data.customerDetails.phone}`);
+    pdf.text(`Invoice date: ${dataReceived.data.invoiceDetails.invoiceDate}`);
+    pdf.text(`Due date: ${dataReceived.data.invoiceDetails.dueDate}`);
+    pdf.text(`Status: ${dataReceived.data.invoiceDetails.status}`);
+    pdf.moveDown().fontSize(14).text('Items');
+    pdf.fontSize(11);
+
+    for (const item of dataReceived.data.InvoiceItems.data) {
+      pdf.text(
+        `${item.itemName} — ${item.itemQuantity} × ${item.unitPrice} = ${item.totalUnitPrice}`,
+      );
+    }
+
+    pdf.moveDown();
+    pdf.text(`Total: ${dataReceived.data.invoiceDetails.totalAmount}`);
+    pdf.text(`Paid: ${dataReceived.data.invoiceDetails.paidAmount}`);
+    pdf.text(`Due: ${dataReceived.data.invoiceDetails.dueAmount}`);
+
+    pdf.end();
+    return stream;
   }
 }
