@@ -7,9 +7,10 @@ import { BusinessCustomer } from 'src/business-customer/entities/business-custom
 import { InvoiceEntity } from './entities/invoice.entity';
 import { InvoiceItemsEntity } from './entities/invoiceItems.entity';
 import { InvoicePaymentsEntity } from '../payments/entities/invoicePayments.entity';
-import { InvoiceCalculationService } from './services/invoice-calculation.service';
 import { PlansModule } from 'src/plans/plans.module';
 import { PlanEnforcementModule } from 'src/plans/plan-enforcement.module';
+import { VatEngineModule } from 'src/vat-engine/vat-engine.module';
+import { InvoiceCalculationService } from './services/invoice-calculation.service';
 @Module({
   imports: [
     TypeOrmModule.forFeature([
@@ -21,6 +22,7 @@ import { PlanEnforcementModule } from 'src/plans/plan-enforcement.module';
     ]),
     PlansModule,
     PlanEnforcementModule,
+    VatEngineModule,
   ],
   controllers: [InvoiceItemsController],
   providers: [InvoiceItemsService, InvoiceCalculationService],

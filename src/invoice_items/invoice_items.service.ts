@@ -9,16 +9,17 @@ import { Repository, DataSource } from 'typeorm';
 import { BusinessEntity } from 'src/bussiness/entities/bussiness.entity';
 import { BusinessCustomer } from 'src/business-customer/entities/business-customer.entity';
 import { CreateInvoiceDto } from './dto/invoice_items.dto';
-import { InvoiceEntity } from './entities/invoice.entity';
+import { InvoiceEntity, InvoiceStatus } from './entities/invoice.entity';
+import { DiscountType } from './types/discount-type.enum';
 import { InvoiceItemsEntity } from './entities/invoiceItems.entity';
 import { InvoicePaymentsEntity } from 'src/payments/entities/invoicePayments.entity';
-import { InvoiceCalculationService } from './services/invoice-calculation.service';
 import { PaymentMethod } from 'src/payments/entities/invoicePayments.entity';
 import { PlanEnforcementService } from 'src/plans/plan-enforcement.service';
 import { PlanFeature } from 'src/plans/enum/plan-feature.enum';
 import { GetInvoicesDto } from './dto/get_invoices.dto';
 import * as PDFDocument from 'pdfkit';
 import { PassThrough } from 'node:stream';
+import { VatEngineService } from 'src/vat-engine/vat-engine.service';
 @Injectable()
 export class InvoiceItemsService {
   constructor(
@@ -32,9 +33,9 @@ export class InvoiceItemsService {
 
     private readonly dataSource: DataSource,
 
-    private readonly invoiceCalculationService: InvoiceCalculationService,
-
     private readonly planEnforcementService: PlanEnforcementService,
+
+    private readonly vatEngineService: VatEngineService,
   ) {}
   private async getBusinessAndValidateOwner(
     businessId: string,
@@ -63,24 +64,7 @@ export class InvoiceItemsService {
     businessId: string,
     userId: number,
   ) {
-    const business = await this.businessRepository.findOne({
-      where: {
-        business_id: businessId,
-      },
-      relations: {
-        owner: true,
-      },
-    });
-
-    if (!business) {
-      throw new NotFoundException('Business not found');
-    }
-
-    if (business.owner.id !== userId) {
-      throw new ForbiddenException(
-        'You are not allowed to create invoice for this business',
-      );
-    }
+    const business = await this.getBusinessAndValidateOwner(businessId, userId);
 
     await this.planEnforcementService.checkPlanLimit(
       businessId,
@@ -101,20 +85,58 @@ export class InvoiceItemsService {
         'This customer does not belong to your business',
       );
     }
-    const items = payload.items.map((item) => ({
-      ...item,
-      totalUnitPrice: item.item_price * item.item_quantity,
-    }));
-    const totalAmount = items.reduce(
-      (sum, item) => sum + item.totalUnitPrice,
-      0,
-    );
+
+    if (!business.vatRegistrationStatus) {
+      throw new BadRequestException(
+        'Set business VAT registration status before creating invoices',
+      );
+    }
+    const pricing = this.vatEngineService.calculateVat({
+      items: payload.items.map((item) => ({
+        name: item.item_name,
+        unitPrice: item.item_price,
+        quantity: item.item_quantity,
+        taxCategory: item.tax_category,
+        discount: item.discount_type
+          ? {
+              type: item.discount_type,
+              value: item.discount_value ?? 0,
+            }
+          : undefined,
+      })),
+      priceMode: business.defaultPriceMode,
+      vatStatus: business.vatRegistrationStatus,
+      discount: {
+        type: payload.discount_type ?? DiscountType.NONE,
+        value: payload.discount_value ?? 0,
+      },
+    });
     const paidAmount = payload.paid_amount ?? 0;
 
-    if (paidAmount > totalAmount) {
-      throw new BadRequestException('Paid amount cannot exceed invoice total.');
+    // Compare and calculate payment amounts in paisa.
+    const totalPaisa = Math.round(pricing.totalAmount * 100);
+    const paidPaisa = Math.round(paidAmount * 100);
+
+    if (!Number.isFinite(paidAmount) || paidPaisa < 0) {
+      throw new BadRequestException('Invalid paid amount');
     }
 
+    if (paidPaisa > totalPaisa) {
+      throw new BadRequestException('Paid amount cannot exceed invoice total');
+    }
+
+    if (
+      paidPaisa > 0 &&
+      !Object.values(PaymentMethod).includes(
+        payload.payment_method as PaymentMethod,
+      )
+    ) {
+      throw new BadRequestException(
+        'Valid payment method is required when an amount is paid',
+      );
+    }
+
+    const duePaisa = totalPaisa - paidPaisa;
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
@@ -123,34 +145,62 @@ export class InvoiceItemsService {
       const invoice = queryRunner.manager.create(InvoiceEntity, {
         business,
         customer: businessCustomer.customer,
-        totalAmount,
-        paidAmount,
         notes: payload.notes,
-      });
 
-      this.invoiceCalculationService.updateInvoiceStatus(invoice);
+        // Business settings at the time this invoice is created.
+        priceMode: business.defaultPriceMode,
+        vatRegistrationStatus: business.vatRegistrationStatus,
+
+        // Result from the shared VAT engine.
+        discountType: pricing.discountType,
+        discountValue: pricing.discountValue,
+        discountAmount: pricing.discountAmount,
+        subtotalAmount: pricing.subtotalAmount,
+        taxableAmount: pricing.taxableAmount,
+        exemptAmount: pricing.exemptAmount,
+        vatAmount: pricing.vatAmount,
+        totalAmount: pricing.totalAmount,
+
+        paidAmount: paidPaisa / 100,
+        dueAmount: duePaisa / 100,
+
+        status:
+          duePaisa === 0
+            ? InvoiceStatus.PAID
+            : paidPaisa === 0
+              ? InvoiceStatus.UNPAID
+              : InvoiceStatus.PARTIALLY_PAID,
+      });
 
       await queryRunner.manager.save(invoice);
 
-      const invoiceItems = items.map((item) =>
+      const invoiceItems = pricing.items.map((item) =>
         queryRunner.manager.create(InvoiceItemsEntity, {
           invoice,
-          itemName: item.item_name,
-          itemQuantity: item.item_quantity,
-          unitPrice: item.item_price,
+          itemName: item.itemName,
+          itemQuantity: item.itemQuantity,
+          unitPrice: item.unitPrice,
           totalUnitPrice: item.totalUnitPrice,
+          taxCategory: item.taxCategory,
+          taxRate: item.taxRate,
+          discountType: item.discountType,
+          discountValue: item.discountValue,
+          itemDiscountAmount: item.itemDiscountAmount,
+          allocatedDiscountAmount: item.allocatedDiscountAmount,
+          taxableAmount: item.taxableAmount,
+          vatAmount: item.vatAmount,
+          lineTotalAmount: item.lineTotalAmount,
         }),
       );
 
       await queryRunner.manager.save(invoiceItems);
 
-      if (paidAmount > 0) {
+      if (paidPaisa > 0) {
         const payment = queryRunner.manager.create(InvoicePaymentsEntity, {
           invoice,
           paymentId: `PAY-${Date.now()}`,
-          amountPaid: paidAmount,
-          paymentMethod:
-            PaymentMethod[payload.payment_method as keyof typeof PaymentMethod], // Converts string from the payload to enum type of PaymentMethod
+          amountPaid: paidPaisa / 100,
+          paymentMethod: payload.payment_method as PaymentMethod,
           paymentReference: payload.payment_reference,
           receivedAt: new Date(),
         });
@@ -211,6 +261,9 @@ export class InvoiceItemsService {
         invoiceDate: invoice.invoiceDate,
         dueDate: invoice.dueDate,
         totalAmount: invoice.totalAmount,
+        subtotalAmount: invoice.subtotalAmount,
+        discountAmount: invoice.discountAmount,
+        vatAmount: invoice.vatAmount,
       },
       customerDetails: {
         id: invoice.customer?.customer_id ?? invoice.customerId,
@@ -251,6 +304,15 @@ export class InvoiceItemsService {
         invoiceDate: invoice.invoiceDate,
         dueDate: invoice.dueDate,
         totalAmount: invoice.totalAmount,
+        priceMode: invoice.priceMode,
+        vatRegistrationStatus: invoice.vatRegistrationStatus,
+        discountType: invoice.discountType,
+        discountValue: invoice.discountValue,
+        discountAmount: invoice.discountAmount,
+        subtotalAmount: invoice.subtotalAmount,
+        taxableAmount: invoice.taxableAmount,
+        exemptAmount: invoice.exemptAmount,
+        vatAmount: invoice.vatAmount,
         paidAmount: invoice.paidAmount,
         dueAmount: invoice.dueAmount,
       },
@@ -267,6 +329,12 @@ export class InvoiceItemsService {
           itemQuantity: item.itemQuantity,
           unitPrice: item.unitPrice,
           totalUnitPrice: item.totalUnitPrice,
+          taxCategory: item.taxCategory,
+          taxRate: item.taxRate,
+          allocatedDiscountAmount: item.allocatedDiscountAmount,
+          taxableAmount: item.taxableAmount,
+          vatAmount: item.vatAmount,
+          lineTotalAmount: item.lineTotalAmount,
         })),
       },
       InvoicePayments: {
@@ -296,6 +364,8 @@ export class InvoiceItemsService {
     if (!dataReceived.data) {
       throw new NotFoundException('Invoice not found');
     }
+    const details = dataReceived.data.invoiceDetails;
+    const items = dataReceived.data.InvoiceItems.data;
 
     const stream = new PassThrough();
     const pdf = new PDFDocument({ size: 'A4', margin: 50 });
@@ -305,30 +375,47 @@ export class InvoiceItemsService {
 
     pdf.fontSize(20).text('Invoice');
     pdf.moveDown();
-    pdf
-      .fontSize(11)
-      .text(
-        `Invoice number: ${dataReceived.data.invoiceDetails.invoiceNumber}`,
-      );
+    pdf.fontSize(11);
+
+    pdf.text(`Invoice number: ${details.invoiceNumber}`);
     pdf.text(`Business: ${dataReceived.data.BusinessName}`);
     pdf.text(`Customer: ${dataReceived.data.customerDetails.name}`);
     pdf.text(`Customer Phone: ${dataReceived.data.customerDetails.phone}`);
-    pdf.text(`Invoice date: ${dataReceived.data.invoiceDetails.invoiceDate}`);
-    pdf.text(`Due date: ${dataReceived.data.invoiceDetails.dueDate}`);
-    pdf.text(`Status: ${dataReceived.data.invoiceDetails.status}`);
+    pdf.text(
+      `Invoice date: ${String(dataReceived.data.invoiceDetails.invoiceDate)}`,
+    );
+    pdf.text(`Due date: ${String(dataReceived.data.invoiceDetails.dueDate)}`);
+    pdf.text(`Status: ${details.status}`);
+
     pdf.moveDown().fontSize(14).text('Items');
     pdf.fontSize(11);
 
-    for (const item of dataReceived.data.InvoiceItems.data) {
+    for (const item of items) {
       pdf.text(
-        `${item.itemName} — ${item.itemQuantity} × ${item.unitPrice} = ${item.totalUnitPrice}`,
+        `${item.itemName}: ${item.itemQuantity} x ${item.unitPrice} = ${item.lineTotalAmount ?? item.totalUnitPrice}`,
       );
+
+      if (item.taxCategory !== null) {
+        pdf.text(
+          `  ${item.taxCategory}, discount: ${item.allocatedDiscountAmount}, VAT: ${item.vatAmount}`,
+        );
+      }
     }
 
     pdf.moveDown();
-    pdf.text(`Total: ${dataReceived.data.invoiceDetails.totalAmount}`);
-    pdf.text(`Paid: ${dataReceived.data.invoiceDetails.paidAmount}`);
-    pdf.text(`Due: ${dataReceived.data.invoiceDetails.dueAmount}`);
+
+    // Historical invoices can have NULL in the newer tax columns.
+    if (details.subtotalAmount !== null) {
+      pdf.text(`Subtotal: ${details.subtotalAmount}`);
+      pdf.text(`Discount: ${details.discountAmount}`);
+      pdf.text(`Taxable: ${details.taxableAmount}`);
+      pdf.text(`Exempt: ${details.exemptAmount}`);
+      pdf.text(`VAT: ${details.vatAmount}`);
+    }
+
+    pdf.text(`Total: ${details.totalAmount}`);
+    pdf.text(`Paid: ${details.paidAmount}`);
+    pdf.text(`Due: ${details.dueAmount}`);
 
     pdf.end();
     return stream;
