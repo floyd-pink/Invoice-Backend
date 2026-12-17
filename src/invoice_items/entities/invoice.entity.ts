@@ -10,7 +10,11 @@ import {
   UpdateDateColumn,
   BeforeInsert,
 } from 'typeorm';
-import { BusinessEntity } from 'src/bussiness/entities/bussiness.entity';
+import {
+  BusinessEntity,
+  PriceMode,
+  VatStatus,
+} from 'src/bussiness/entities/bussiness.entity';
 import { Customer } from 'src/customers/entities/customer.entity';
 import { InvoiceItemsEntity } from './invoiceItems.entity';
 import { InvoicePaymentsEntity } from '../../payments/entities/invoicePayments.entity';
@@ -24,7 +28,7 @@ export enum InvoiceStatus {
   OVERDUE = 'OVERDUE',
   CANCELLED = 'CANCELLED',
 }
-
+import { DiscountType } from '../types/discount-type.enum';
 @Entity('invoices')
 @Index('UQ_BUSINESS_INVOICE_NUMBER', ['businessId', 'invoiceNumber'], {
   unique: true,
@@ -77,6 +81,90 @@ export class InvoiceEntity {
     transformer: new DecimalTransformer(),
   })
   dueAmount: number;
+
+  @Column({
+    name: 'price_mode',
+    type: 'enum',
+    enum: PriceMode,
+    nullable: true,
+  })
+  priceMode: PriceMode | null;
+
+  @Column({
+    name: 'vat_registration_status',
+    type: 'enum',
+    enum: VatStatus,
+    nullable: true,
+  })
+  vatRegistrationStatus: VatStatus | null;
+
+  @Column({
+    name: 'discount_type',
+    type: 'enum',
+    enum: DiscountType,
+    default: DiscountType.NONE,
+  })
+  discountType: DiscountType;
+
+  @Column({
+    name: 'discount_value',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    default: 0,
+    transformer: new DecimalTransformer(),
+  })
+  discountValue: number;
+
+  @Column({
+    name: 'discount_amount',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    default: 0,
+    transformer: new DecimalTransformer(),
+  })
+  discountAmount: number;
+
+  @Column({
+    name: 'subtotal_amount',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    nullable: true,
+    transformer: new DecimalTransformer(),
+  })
+  subtotalAmount: number | null;
+
+  @Column({
+    name: 'taxable_amount',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    nullable: true,
+    transformer: new DecimalTransformer(),
+  })
+  taxableAmount: number | null;
+
+  @Column({
+    name: 'exempt_amount',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    nullable: true,
+    transformer: new DecimalTransformer(),
+  })
+  exemptAmount: number | null;
+
+  @Column({
+    name: 'vat_amount',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    nullable: true,
+    transformer: new DecimalTransformer(),
+  })
+  vatAmount: number | null;
 
   @Column({ name: 'invoice_date', type: 'date', default: () => 'CURRENT_DATE' })
   invoiceDate: Date;

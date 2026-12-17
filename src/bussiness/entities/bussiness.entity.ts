@@ -10,6 +10,15 @@ import {
 } from 'typeorm';
 import { UserEntity } from '../../auth/entities/auth.entity';
 import { Customer } from 'src/customers/entities/customer.entity';
+export enum VatStatus {
+  VAT_REGISTERED = 'VAT_REGISTERED',
+  PAN_ONLY = 'PAN_ONLY',
+}
+export enum PriceMode {
+  INCLUSIVE = 'INCLUSIVE',
+  EXCLUSIVE = 'EXCLUSIVE',
+}
+
 @Entity('business')
 export class BusinessEntity {
   @PrimaryGeneratedColumn('uuid')
@@ -31,6 +40,22 @@ export class BusinessEntity {
     default: false,
   })
   requiresPaidSubscription: boolean;
+
+  @Column({
+    name: 'vat_registration_status',
+    type: 'enum',
+    enum: VatStatus,
+    nullable: true,
+  })
+  vatRegistrationStatus: VatStatus | null;
+
+  @Column({
+    name: 'default_price_mode',
+    type: 'enum',
+    enum: PriceMode,
+    default: PriceMode.EXCLUSIVE,
+  })
+  defaultPriceMode: PriceMode;
 
   @Column({
     type: 'decimal',
