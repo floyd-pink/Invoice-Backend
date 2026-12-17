@@ -1,16 +1,21 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { InvoiceEntity, InvoiceStatus } from '../entities/invoice.entity';
 @Injectable()
 export class InvoiceCalculationService {
   updateInvoiceStatus(invoice: InvoiceEntity) {
-    invoice.dueAmount = invoice.totalAmount - invoice.paidAmount;
+    const totalPaisa = Math.round(invoice.totalAmount * 100);
+    const paidPaisa = Math.round(invoice.paidAmount * 100);
 
-    if (invoice.paidAmount === 0) {
-      invoice.status = InvoiceStatus.UNPAID;
-    } else if (invoice.dueAmount === 0) {
-      invoice.status = InvoiceStatus.PAID;
-    } else {
-      invoice.status = InvoiceStatus.PARTIALLY_PAID;
+    if (paidPaisa < 0 || paidPaisa > totalPaisa) {
+      throw new BadRequestException('Invalid Paid Amount');
     }
+    const duePaisa = totalPaisa - paidPaisa;
+    invoice.dueAmount = duePaisa / 100;
+    invoice.status =
+      duePaisa === 0
+        ? InvoiceStatus.PAID
+        : paidPaisa === 0
+          ? InvoiceStatus.UNPAID
+          : InvoiceStatus.PARTIALLY_PAID;
   }
 }

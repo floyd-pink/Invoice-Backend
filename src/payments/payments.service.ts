@@ -23,69 +23,66 @@ export class PaymentsService {
     invoiceId: string,
     businessId: string,
   ) {
-    const invoice = await this.invoiceRepository.findOne({
-      where: {
-        id: invoiceId,
-        business: { business_id: businessId },
-      },
-    });
-
-    if (!invoice) {
-      throw new NotFoundException('Invoice not found');
-    }
-
-    if (invoice.status === InvoiceStatus.CANCELLED) {
-      throw new BadRequestException(
-        'Cannot receive payment for a cancelled invoice',
-      );
-    }
-
-    if (invoice.status === InvoiceStatus.PAID) {
-      throw new BadRequestException('Invoice is already fully paid');
-    }
-
-    if (payload.payment_amount > invoice.dueAmount) {
-      throw new BadRequestException(
-        'Payment amount exceeds remaining due amount',
-      );
-    }
-
     const queryRunner = this.dataSource.createQueryRunner();
-    await queryRunner.connect();
-    await queryRunner.startTransaction();
 
     try {
+      await queryRunner.connect();
+      await queryRunner.startTransaction();
+
+      const invoice = await queryRunner.manager.findOne(InvoiceEntity, {
+        where: {
+          id: invoiceId,
+          business: { business_id: businessId },
+        },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!invoice) {
+        throw new NotFoundException('Invoice not found');
+      }
+      if (invoice.status === InvoiceStatus.CANCELLED) {
+        throw new BadRequestException('Cant pay a cancelled invoice  ');
+      }
+
+      if (invoice.status === InvoiceStatus.PAID) {
+        throw new BadRequestException('Invoice is already paid');
+      }
+
+      const amountPaisa = Math.round(payload.payment_amount * 100);
+      const duePaisa = Math.round(invoice.dueAmount * 100);
+
+      if (amountPaisa <= 0 || amountPaisa > duePaisa) {
+        throw new BadRequestException('Invalid payment amount');
+      }
       const payment = queryRunner.manager.create(InvoicePaymentsEntity, {
         invoice,
-        paymentId: `PAY-${Date.now()}`,
-        amountPaid: payload.payment_amount,
+        paymentId: `PAY=${Date.now()}`,
+        amountPaid: amountPaisa / 100,
         paymentMethod: payload.payment_method,
         paymentReference: payload.payment_reference,
         receivedAt: new Date(),
       });
 
-      await queryRunner.manager.save(payment);
-      //main logic to update the invoice status and amounts
-
-      invoice.paidAmount += payload.payment_amount;
+      invoice.paidAmount =
+        (Math.round(invoice.paidAmount * 100) + amountPaisa) / 100;
 
       this.invoiceCalculationService.updateInvoiceStatus(invoice);
+
+      await queryRunner.manager.save(payment);
       await queryRunner.manager.save(invoice);
 
-      const updatedInvoice = await queryRunner.manager.findOne(InvoiceEntity, {
-        where: { id: invoiceId },
-      });
       await queryRunner.commitTransaction();
 
       return {
-        message: 'Payment received successfully',
+        message: 'Payment Received successfully',
         payment,
-        paidAmount: updatedInvoice?.paidAmount,
-        dueAmount: updatedInvoice?.dueAmount,
-        status: updatedInvoice?.status,
+        paidAmount: invoice.paidAmount,
+        dueAmount: invoice.dueAmount,
+        invoiceStatus: invoice.status,
       };
     } catch (error) {
-      await queryRunner.rollbackTransaction();
+      if (queryRunner.isTransactionActive) {
+        await queryRunner.rollbackTransaction();
+      }
       throw error;
     } finally {
       await queryRunner.release();
