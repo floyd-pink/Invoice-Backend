@@ -21,6 +21,7 @@ import {
 } from '@nestjs/swagger';
 import { BusinessId } from 'src/common/decorators/business-id.decorator';
 import { GetInvoicesDto } from './dto/get_invoices.dto';
+import { PreviewVatBillDto } from 'src/invoice_items/dto/preview_vat_bill.dto';
 
 @ApiTags('Invoices')
 @ApiBearerAuth('JWT-auth')
@@ -114,5 +115,20 @@ export class InvoiceItemsController {
       type: 'application/pdf',
       disposition: `attachment; filename=Invoice-${invoiceId}.pdf`,
     });
+  }
+
+  @Post('/invoice/preview-vat')
+  @UseGuards(JwtAuthGuard)
+  async previewVatInvoice(
+    @ActiveUser() user: { sub: string },
+    @BusinessId() businessId: string,
+    @Body() payload: PreviewVatBillDto,
+  ) {
+    const userId = Number(user.sub);
+    return this.invoiceItemsService.previewVatInvoice(
+      payload,
+      businessId,
+      userId,
+    );
   }
 }

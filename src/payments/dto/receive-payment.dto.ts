@@ -3,9 +3,13 @@ import { PaymentMethod } from '../entities/invoicePayments.entity';
 import { ApiProperty } from '@nestjs/swagger';
 
 export class ReceivePaymentDto {
-  @ApiProperty({ example: 100.00, description: 'Payment amount' })
+  @ApiProperty({ example: 100.0, description: 'Payment amount' })
   @IsNotEmpty()
-  @IsNumber()
+  @IsNumber({
+    maxDecimalPlaces: 2,
+    allowNaN: false,
+    allowInfinity: false,
+  })
   payment_amount: number;
 
   @ApiProperty({
@@ -19,7 +23,10 @@ export class ReceivePaymentDto {
   })
   payment_method: PaymentMethod;
 
-  @ApiProperty({ example: 'TXN123456', description: 'Payment reference number' })
+  @ApiProperty({
+    example: 'TXN123456',
+    description: 'Payment reference number',
+  })
   @IsNotEmpty()
   @IsString()
   payment_reference: string;

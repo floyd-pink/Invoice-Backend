@@ -1,3 +1,4 @@
+import { toPaisa } from 'src/common/utils/money.util';
 import {
   Injectable,
   NotFoundException,
@@ -20,6 +21,7 @@ import { GetInvoicesDto } from './dto/get_invoices.dto';
 import * as PDFDocument from 'pdfkit';
 import { PassThrough } from 'node:stream';
 import { VatEngineService } from 'src/vat-engine/vat-engine.service';
+import type { PreviewVatBillDto } from 'src/invoice_items/dto/preview_vat_bill.dto';
 @Injectable()
 export class InvoiceItemsService {
   constructor(
@@ -37,6 +39,36 @@ export class InvoiceItemsService {
 
     private readonly vatEngineService: VatEngineService,
   ) {}
+  private calculatePricing(
+    payload: PreviewVatBillDto,
+    business: BusinessEntity,
+  ) {
+    if (!business.vatRegistrationStatus) {
+      throw new BadRequestException(
+        'Set business VAT registration status before calculating VAT',
+      );
+    }
+    return this.vatEngineService.calculateVat({
+      items: payload.items.map((item) => ({
+        name: item.item_name,
+        unitPrice: item.item_price,
+        quantity: item.item_quantity,
+        taxCategory: item.tax_category,
+        discount: item.discount_type
+          ? {
+              type: item.discount_type,
+              value: item.discount_value ?? 0,
+            }
+          : undefined,
+      })),
+      priceMode: business.defaultPriceMode,
+      vatStatus: business.vatRegistrationStatus,
+      discount: {
+        type: payload.discount_type ?? DiscountType.NONE,
+        value: payload.discount_value ?? 0,
+      },
+    });
+  }
   private async getBusinessAndValidateOwner(
     businessId: string,
     userId: number,
@@ -91,35 +123,11 @@ export class InvoiceItemsService {
         'Set business VAT registration status before creating invoices',
       );
     }
-    const pricing = this.vatEngineService.calculateVat({
-      items: payload.items.map((item) => ({
-        name: item.item_name,
-        unitPrice: item.item_price,
-        quantity: item.item_quantity,
-        taxCategory: item.tax_category,
-        discount: item.discount_type
-          ? {
-              type: item.discount_type,
-              value: item.discount_value ?? 0,
-            }
-          : undefined,
-      })),
-      priceMode: business.defaultPriceMode,
-      vatStatus: business.vatRegistrationStatus,
-      discount: {
-        type: payload.discount_type ?? DiscountType.NONE,
-        value: payload.discount_value ?? 0,
-      },
-    });
-    const paidAmount = payload.paid_amount ?? 0;
+    const pricing = this.calculatePricing(payload, business);
 
     // Compare and calculate payment amounts in paisa.
-    const totalPaisa = Math.round(pricing.totalAmount * 100);
-    const paidPaisa = Math.round(paidAmount * 100);
-
-    if (!Number.isFinite(paidAmount) || paidPaisa < 0) {
-      throw new BadRequestException('Invalid paid amount');
-    }
+    const totalPaisa = toPaisa(pricing.totalAmount, true);
+    const paidPaisa = toPaisa(payload.paid_amount ?? 0, true);
 
     if (paidPaisa > totalPaisa) {
       throw new BadRequestException('Paid amount cannot exceed invoice total');
@@ -209,10 +217,26 @@ export class InvoiceItemsService {
       }
 
       await queryRunner.commitTransaction();
-
+      const returnData = {
+        invoiceStatus: invoice.status,
+        taxDetails: {
+          taxableAmount: pricing.taxableAmount,
+          vatAmount: pricing.vatAmount,
+          exemptAmount: pricing.exemptAmount,
+        },
+        totalAmount: pricing.totalAmount,
+        paidAmount: invoice.paidAmount,
+        dueAmount: invoice.dueAmount,
+        invoice: {
+          invoiceNumber: invoice.invoiceNumber,
+          invoiceId: invoice.id,
+          customerId: invoice.customerId,
+        },
+        createdAt: invoice.createdAt,
+      };
       return {
         message: 'Invoice created successfully',
-        invoice,
+        returnData,
       };
     } catch (error) {
       await queryRunner.rollbackTransaction();
@@ -419,5 +443,18 @@ export class InvoiceItemsService {
 
     pdf.end();
     return stream;
+  }
+
+  async previewVatInvoice(
+    payload: PreviewVatBillDto,
+    businessId: string,
+    userId: number,
+  ) {
+    const business = await this.getBusinessAndValidateOwner(businessId, userId);
+    if (!business.vatRegistrationStatus) {
+      throw new BadRequestException('Business is not VAT registered');
+    }
+
+    return this.calculatePricing(payload, business);
   }
 }

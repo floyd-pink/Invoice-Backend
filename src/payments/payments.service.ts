@@ -9,6 +9,7 @@ import {
 } from 'src/invoice_items/entities/invoice.entity';
 import { InvoicePaymentsEntity } from './entities/invoicePayments.entity';
 import { InvoiceCalculationService } from 'src/invoice_items/services/invoice-calculation.service';
+import { toPaisa } from 'src/common/utils/money.util';
 @Injectable()
 export class PaymentsService {
   constructor(
@@ -47,7 +48,7 @@ export class PaymentsService {
         throw new BadRequestException('Invoice is already paid');
       }
 
-      const amountPaisa = Math.round(payload.payment_amount * 100);
+      const amountPaisa = toPaisa(payload.payment_amount);
       const duePaisa = Math.round(invoice.dueAmount * 100);
 
       if (amountPaisa <= 0 || amountPaisa > duePaisa) {

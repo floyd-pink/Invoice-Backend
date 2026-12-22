@@ -9,7 +9,7 @@ import { TaxCategory } from 'src/invoice_items/entities/invoiceItems.entity';
 import { DiscountType } from 'src/invoice_items/types/discount-type.enum';
 import { ConfigService } from '@nestjs/config';
 
-const MAX_INVOICE_PAISA = 99_999_999_999_999n; // decimal(12, 2)
+const MAX_INVOICE_PAISA = 999_999_999_999n; // decimal(12, 2)
 const MAX_ITEM_SUBTOTAL_PAISA = 9_999_999_999n; // total_price decimal(10, 2)
 
 function toPaisa(value: number, field: string): bigint {
