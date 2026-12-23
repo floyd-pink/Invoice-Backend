@@ -1,12 +1,16 @@
 import {
+  BadRequestException,
   Injectable,
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
-import { BusinessEntity } from './entities/bussiness.entity';
-import type { CreateBusinessDto } from './dto/bussiness.dto';
+import { BusinessEntity, PriceMode } from './entities/bussiness.entity';
+import type {
+  CreateBusinessDto,
+  UpdateBusinessTaxSettingsDto,
+} from './dto/bussiness.dto';
 import { UserEntity } from 'src/auth/entities/auth.entity';
 import { PlanEntity } from 'src/plans/entities/plan.entity';
 import { BusinessSubscriptionEntity } from 'src/business-subscription/entities/business-subscription.entity';
@@ -44,6 +48,48 @@ export class BusinessService {
     });
     return !!subscription?.endsAt && subscription.endsAt > new Date();
   }
+
+  async getTaxSettings(businessId: string, userId: number) {
+    const business = await this.businessRepository.findOne({
+      where: { business_id: businessId, owner: { id: userId } },
+    });
+    if (!business) throw new NotFoundException('Business not found');
+    return {
+      businessId: business.business_id,
+      vatRegistrationStatus: business.vatRegistrationStatus,
+      defaultPriceMode: business.defaultPriceMode,
+    };
+  }
+
+  async updateTaxSettings(
+    businessId: string,
+    userId: number,
+    payload: UpdateBusinessTaxSettingsDto,
+  ) {
+    if (
+      payload.vatRegistrationStatus === undefined &&
+      payload.defaultPriceMode === undefined
+    ) {
+      throw new BadRequestException('Provide at least one tax setting');
+    }
+    const business = await this.businessRepository.findOne({
+      where: { business_id: businessId, owner: { id: userId } },
+    });
+    if (!business) throw new NotFoundException('Business not found');
+    if (payload.vatRegistrationStatus !== undefined) {
+      business.vatRegistrationStatus = payload.vatRegistrationStatus;
+    }
+    if (payload.defaultPriceMode !== undefined) {
+      business.defaultPriceMode = payload.defaultPriceMode;
+    }
+    await this.businessRepository.save(business);
+    return {
+      businessId: business.business_id,
+      vatRegistrationStatus: business.vatRegistrationStatus,
+      defaultPriceMode: business.defaultPriceMode,
+    };
+  }
+
   async createBusiness(payload: CreateBusinessDto, userId: string) {
     const numericUserId = Number(userId);
     let freePlan = await this.redisService
@@ -104,6 +150,8 @@ export class BusinessService {
       const business = queryRunner.manager.create(BusinessEntity, {
         business_name: payload.name,
         panNumber: payload.panNumber,
+        vatRegistrationStatus: payload.vatRegistrationStatus ?? null,
+        defaultPriceMode: payload.defaultPriceMode ?? PriceMode.EXCLUSIVE,
         owner: { id: numericUserId } as UserEntity,
         isActive: getsFreePlan,
         requiresPaidSubscription: !getsFreePlan,

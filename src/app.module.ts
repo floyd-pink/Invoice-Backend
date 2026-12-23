@@ -25,6 +25,7 @@ import { BusinessContextGuard } from './common/guards/business-context.guard';
 import { SalesReportModule } from './sales-report/sales-report.module';
 import { SubscriptionPaymentsModule } from './subscription-payments/subscription-payments.module';
 import { secureDatabaseUrl } from './database/secure-database-url';
+import { VatEngineModule } from './vat-engine/vat-engine.module';
 
 @Module({
   imports: [
@@ -68,6 +69,7 @@ import { secureDatabaseUrl } from './database/secure-database-url';
     RedisModule,
     QuickSalesModule,
     SalesReportModule,
+    VatEngineModule,
   ],
   controllers: [AppController],
   providers: [
