@@ -19,6 +19,7 @@ import { Customer } from 'src/customers/entities/customer.entity';
 import { InvoiceItemsEntity } from './invoiceItems.entity';
 import { InvoicePaymentsEntity } from '../../payments/entities/invoicePayments.entity';
 import { DecimalTransformer } from 'src/common/transformers/decimal.transformer';
+import { OfflineGrantEntity } from 'src/offline-sales/entities/offline-grant.entity';
 export enum InvoiceStatus {
   DRAFT = 'DRAFT',
   SENT = 'SENT',
@@ -33,6 +34,14 @@ import { DiscountType } from '../types/discount-type.enum';
 @Index('UQ_BUSINESS_INVOICE_NUMBER', ['businessId', 'invoiceNumber'], {
   unique: true,
 })
+@Index('UQ_BUSINESS_CLIENT_INVOICE', ['businessId', 'clientInvoiceId'], {
+  unique: true,
+})
+@Index(
+  'UQ_BUSINESS_DEVICE_SEQUENCE',
+  ['businessId', 'offlineDeviceId', 'offlineSequence'],
+  { unique: true },
+)
 @Index('IDX_INVOICE_BUSINESS_CREATED', ['businessId', 'createdAt'])
 export class InvoiceEntity {
   @PrimaryGeneratedColumn('uuid')
@@ -166,11 +175,38 @@ export class InvoiceEntity {
   })
   vatAmount: number | null;
 
+  @Column({ name: 'client_invoice_id', type: 'uuid', nullable: true })
+  clientInvoiceId: string | null;
+
+  @Column({ name: 'offline_device_id', type: 'uuid', nullable: true })
+  offlineDeviceId: string | null;
+
+  @Column({ name: 'offline_grant_id', type: 'uuid', nullable: true })
+  offlineGrantId: string | null;
+
+  @ManyToOne(() => OfflineGrantEntity, { nullable: true, onDelete: 'RESTRICT' })
+  @JoinColumn({ name: 'offline_grant_id' })
+  offlineGrant: OfflineGrantEntity | null;
+
+  @Column({ name: 'offline_sequence', type: 'int', nullable: true })
+  offlineSequence: number | null;
+
+  @Column({
+    name: 'offline_payload_hash',
+    type: 'varchar',
+    length: 64,
+    nullable: true,
+  })
+  offlinePayloadHash: string | null;
+
+  @Column({ name: 'device_created_at', type: 'timestamptz', nullable: true })
+  deviceCreatedAt: Date | null;
+
   @Column({ name: 'invoice_date', type: 'date', default: () => 'CURRENT_DATE' })
-  invoiceDate: Date;
+  invoiceDate: Date | string;
 
   @Column({ name: 'due_date', type: 'date' })
-  dueDate: Date;
+  dueDate: Date | string;
 
   @Column({ name: 'notes', type: 'text', nullable: true })
   notes: string;
