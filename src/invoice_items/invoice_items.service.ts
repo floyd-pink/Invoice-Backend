@@ -4,6 +4,7 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
@@ -22,6 +23,7 @@ import * as PDFDocument from 'pdfkit';
 import { PassThrough } from 'node:stream';
 import { VatEngineService } from 'src/vat-engine/vat-engine.service';
 import type { PreviewVatBillDto } from 'src/invoice_items/dto/preview_vat_bill.dto';
+import type { OfflineInvoiceContext } from 'src/offline-sales/types/offline-invoice-context';
 @Injectable()
 export class InvoiceItemsService {
   constructor(
@@ -39,6 +41,24 @@ export class InvoiceItemsService {
 
     private readonly vatEngineService: VatEngineService,
   ) {}
+  private existingOfflineResult(
+    invoice: InvoiceEntity,
+    offline: OfflineInvoiceContext,
+  ) {
+    if (invoice.offlinePayloadHash !== offline.payloadHash) {
+      throw new ConflictException(
+        'This clientInvoiceId was used for different bill contents',
+      );
+    }
+
+    return {
+      synced: true,
+      alreadyExisted: true,
+      invoiceId: invoice.id,
+      invoiceNumber: invoice.invoiceNumber,
+    };
+  }
+
   private calculatePricing(
     payload: PreviewVatBillDto,
     business: BusinessEntity,
@@ -95,71 +115,124 @@ export class InvoiceItemsService {
     payload: CreateInvoiceDto,
     businessId: string,
     userId: number,
+    offline?: OfflineInvoiceContext,
   ) {
-    const business = await this.getBusinessAndValidateOwner(businessId, userId);
+    await this.getBusinessAndValidateOwner(businessId, userId);
 
-    await this.planEnforcementService.checkPlanLimit(
-      businessId,
-      PlanFeature.Create_Invoice,
-    );
+    if (offline) {
+      const existing = await this.invoiceRepository.findOne({
+        where: {
+          businessId,
+          clientInvoiceId: offline.clientInvoiceId,
+        },
+      });
 
-    const businessCustomer = await this.businessCustomerRepository.findOne({
-      where: {
-        businessId,
-        customerId: payload.customer_id,
-      },
-      relations: {
-        customer: true,
-      },
-    });
-    if (!businessCustomer) {
-      throw new NotFoundException(
-        'This customer does not belong to your business',
-      );
+      if (existing) {
+        return this.existingOfflineResult(existing, offline);
+      }
     }
 
-    if (!business.vatRegistrationStatus) {
-      throw new BadRequestException(
-        'Set business VAT registration status before creating invoices',
-      );
-    }
-    const pricing = this.calculatePricing(payload, business);
-
-    // Compare and calculate payment amounts in paisa.
-    const totalPaisa = toPaisa(pricing.totalAmount, true);
-    const paidPaisa = toPaisa(payload.paid_amount ?? 0, true);
-
-    if (paidPaisa > totalPaisa) {
-      throw new BadRequestException('Paid amount cannot exceed invoice total');
-    }
-
-    if (
-      paidPaisa > 0 &&
-      !Object.values(PaymentMethod).includes(
-        payload.payment_method as PaymentMethod,
-      )
-    ) {
-      throw new BadRequestException(
-        'Valid payment method is required when an amount is paid',
-      );
-    }
-
-    const duePaisa = totalPaisa - paidPaisa;
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
 
     try {
+      const business = await queryRunner.manager.findOne(BusinessEntity, {
+        where: { business_id: businessId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!business) {
+        throw new NotFoundException('Business not found');
+      }
+
+      if (offline) {
+        const existing = await queryRunner.manager.findOne(InvoiceEntity, {
+          where: {
+            businessId,
+            clientInvoiceId: offline.clientInvoiceId,
+          },
+        });
+
+        if (existing) {
+          const result = this.existingOfflineResult(existing, offline);
+
+          await queryRunner.commitTransaction();
+          return result;
+        }
+      }
+
+      await this.planEnforcementService.checkPlanLimit(
+        businessId,
+        PlanFeature.Create_Invoice,
+        queryRunner.manager,
+      );
+
+      const businessCustomer = await queryRunner.manager.findOne(
+        BusinessCustomer,
+        {
+          where: {
+            businessId,
+            customerId: payload.customer_id,
+          },
+          relations: { customer: true },
+        },
+      );
+
+      if (!businessCustomer) {
+        throw new NotFoundException(
+          'This customer does not belong to your business',
+        );
+      }
+
+      if (!business.vatRegistrationStatus) {
+        throw new BadRequestException(
+          'Set business VAT registration status before creating invoices',
+        );
+      }
+
+      const pricing = this.calculatePricing(payload, business);
+
+      const totalPaisa = toPaisa(pricing.totalAmount, true);
+      const paidPaisa = toPaisa(payload.paid_amount ?? 0, true);
+
+      if (paidPaisa > totalPaisa) {
+        throw new BadRequestException(
+          'Paid amount cannot exceed invoice total',
+        );
+      }
+
+      if (
+        paidPaisa > 0 &&
+        !Object.values(PaymentMethod).includes(
+          payload.payment_method as PaymentMethod,
+        )
+      ) {
+        throw new BadRequestException(
+          'Valid payment method is required when an amount is paid',
+        );
+      }
+
+      if (
+        offline &&
+        (totalPaisa !== toPaisa(offline.expectedTotal, true) ||
+          toPaisa(pricing.vatAmount, true) !==
+            toPaisa(offline.expectedVat, true))
+      ) {
+        throw new ConflictException(
+          'Offline bill total differs from server calculation',
+        );
+      }
+
+      const duePaisa = totalPaisa - paidPaisa;
+
       const invoice = queryRunner.manager.create(InvoiceEntity, {
         business,
         customer: businessCustomer.customer,
         notes: payload.notes,
 
-        // Business settings at the time this invoice is created.
         priceMode: business.defaultPriceMode,
         vatRegistrationStatus: business.vatRegistrationStatus,
-
-        // Result from the shared VAT engine.
         discountType: pricing.discountType,
         discountValue: pricing.discountValue,
         discountAmount: pricing.discountAmount,
@@ -178,6 +251,13 @@ export class InvoiceItemsService {
             : paidPaisa === 0
               ? InvoiceStatus.UNPAID
               : InvoiceStatus.PARTIALLY_PAID,
+
+        invoiceNumber: offline?.invoiceNumber,
+        clientInvoiceId: offline?.clientInvoiceId ?? null,
+        offlineDeviceId: offline?.deviceId ?? null,
+        offlineSequence: offline?.offlineSequence ?? null,
+        offlinePayloadHash: offline?.payloadHash ?? null,
+        deviceCreatedAt: offline?.deviceCreatedAt ?? null,
       });
 
       await queryRunner.manager.save(invoice);
@@ -217,29 +297,40 @@ export class InvoiceItemsService {
       }
 
       await queryRunner.commitTransaction();
-      const returnData = {
-        invoiceStatus: invoice.status,
-        taxDetails: {
-          taxableAmount: pricing.taxableAmount,
-          vatAmount: pricing.vatAmount,
-          exemptAmount: pricing.exemptAmount,
-        },
-        totalAmount: pricing.totalAmount,
-        paidAmount: invoice.paidAmount,
-        dueAmount: invoice.dueAmount,
-        invoice: {
-          invoiceNumber: invoice.invoiceNumber,
+
+      if (offline) {
+        return {
+          synced: true,
+          alreadyExisted: false,
           invoiceId: invoice.id,
-          customerId: invoice.customerId,
-        },
-        createdAt: invoice.createdAt,
-      };
+          invoiceNumber: invoice.invoiceNumber,
+        };
+      }
+
       return {
         message: 'Invoice created successfully',
-        returnData,
+        returnData: {
+          invoiceStatus: invoice.status,
+          taxDetails: {
+            taxableAmount: pricing.taxableAmount,
+            vatAmount: pricing.vatAmount,
+            exemptAmount: pricing.exemptAmount,
+          },
+          totalAmount: pricing.totalAmount,
+          paidAmount: invoice.paidAmount,
+          dueAmount: invoice.dueAmount,
+          invoice: {
+            invoiceNumber: invoice.invoiceNumber,
+            invoiceId: invoice.id,
+            customerId: invoice.customerId,
+          },
+          createdAt: invoice.createdAt,
+        },
       };
     } catch (error) {
-      await queryRunner.rollbackTransaction();
+      if (queryRunner.isTransactionActive) {
+        await queryRunner.rollbackTransaction();
+      }
       throw error;
     } finally {
       await queryRunner.release();

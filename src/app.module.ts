@@ -26,6 +26,7 @@ import { SalesReportModule } from './sales-report/sales-report.module';
 import { SubscriptionPaymentsModule } from './subscription-payments/subscription-payments.module';
 import { secureDatabaseUrl } from './database/secure-database-url';
 import { VatEngineModule } from './vat-engine/vat-engine.module';
+import { OfflineSalesModule } from './offline-sales/offline-sales.module';
 
 @Module({
   imports: [
@@ -70,6 +71,7 @@ import { VatEngineModule } from './vat-engine/vat-engine.module';
     QuickSalesModule,
     SalesReportModule,
     VatEngineModule,
+    OfflineSalesModule,
   ],
   controllers: [AppController],
   providers: [

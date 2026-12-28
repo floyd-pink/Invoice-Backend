@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { MoreThanOrEqual, Repository } from 'typeorm';
+import { MoreThanOrEqual, Repository, EntityManager } from 'typeorm';
 
 import {
   BusinessSubscriptionEntity,
@@ -32,93 +32,102 @@ export class PlanEnforcementService {
   async checkPlanLimit(
     businessId: string,
     feature: PlanFeature,
+    manager?: EntityManager,
   ): Promise<void> {
-    // Entitlement is money-related. Read the committed database state so a stale
-    // cache or Redis outage cannot hide a paid upgrade or retain refunded access.
-    const subscription = await this.subscriptionRepository.findOne({
-      where: { businessId, status: SubscriptionStatus.ACTIVE },
+    const subscriptions =
+      manager?.getRepository(BusinessSubscriptionEntity) ??
+      this.subscriptionRepository;
+
+    const subscription = await subscriptions.findOne({
+      where: {
+        businessId,
+        status: SubscriptionStatus.ACTIVE,
+      },
       relations: { plan: { features: true } },
     });
+
     if (!subscription || !subscription.plan) {
       throw new ForbiddenException('No active subscription plan found.');
     }
-    const planData = {
-      expiresAt: subscription.endsAt,
-      features: subscription.plan.features.map((f) => ({
-        feature: f.feature,
-        limit: f.limit,
-        limitPeriod: f.limitPeriod,
-        isEnabled: f.isEnabled,
-      })),
-    };
 
-    const now = new Date();
-    if (planData.expiresAt && new Date(planData.expiresAt) <= now) {
+    if (subscription.endsAt && new Date(subscription.endsAt) <= new Date()) {
       throw new ForbiddenException('Your subscription plan has expired.');
     }
 
-    // 3. Find requested feature
-    const planFeature = planData.features.find((f) => f.feature === feature);
+    const planFeature = subscription.plan.features.find(
+      (item) => item.feature === feature,
+    );
 
-    // Feature doesn't exist or is disabled
     if (!planFeature || !planFeature.isEnabled) {
       throw new ForbiddenException(
         `Your plan does not include access to ${feature}.`,
       );
     }
 
-    // 4. null limit = unlimited
     if (planFeature.limit === null || planFeature.limit === undefined) {
       return;
     }
 
-    // 5. Count current usage
     const usageCount = await this.countUsage(
       businessId,
       feature,
       planFeature.limitPeriod,
+      manager,
     );
 
-    // 6. Enforce limit
     if (usageCount >= planFeature.limit) {
       throw new ForbiddenException(
-        `You have reached your limit of ${planFeature.limit} for ${feature} (${planFeature.limitPeriod}).`,
+        `You have reached your limit of ${planFeature.limit} ` +
+          `for ${feature} (${planFeature.limitPeriod}).`,
       );
     }
-
-    // 7. User is allowed to continue
   }
 
   private async countUsage(
     businessId: string,
     feature: PlanFeature,
     period: LimitPeriod,
+    manager?: EntityManager,
   ): Promise<number> {
     const startDate = this.getStartDateForPeriod(period);
 
     switch (feature) {
-      case PlanFeature.Create_Invoice:
-        return this.invoiceRepository.count({
+      case PlanFeature.Create_Invoice: {
+        const invoices =
+          manager?.getRepository(InvoiceEntity) ?? this.invoiceRepository;
+
+        return invoices.count({
           where: {
             businessId,
             ...(startDate ? { createdAt: MoreThanOrEqual(startDate) } : {}),
           },
         });
+      }
 
-      case PlanFeature.Create_Customer:
-        return this.businessCustomerRepository.count({
+      case PlanFeature.Create_Customer: {
+        const customers =
+          manager?.getRepository(BusinessCustomer) ??
+          this.businessCustomerRepository;
+
+        return customers.count({
           where: {
             businessId,
             ...(startDate ? { associatedAt: MoreThanOrEqual(startDate) } : {}),
           },
         });
-      case PlanFeature.Create_Quick_Sale:
-        return this.quickSalesRepository.count({
+      }
+
+      case PlanFeature.Create_Quick_Sale: {
+        const quickSales =
+          manager?.getRepository(QuickSalesEntity) ?? this.quickSalesRepository;
+
+        return quickSales.count({
           where: {
             businessId,
             ...(startDate ? { createdAt: MoreThanOrEqual(startDate) } : {}),
           },
         });
+      }
 
       default:
         return 0;
