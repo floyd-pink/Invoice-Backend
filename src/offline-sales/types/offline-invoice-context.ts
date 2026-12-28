@@ -1,6 +1,7 @@
 export type OfflineInvoiceContext = {
   clientInvoiceId: string;
   deviceId: string;
+  grantId: string;
   offlineSequence: number;
   deviceCreatedAt: Date;
   invoiceNumber: string;

@@ -19,6 +19,7 @@ import { Customer } from 'src/customers/entities/customer.entity';
 import { InvoiceItemsEntity } from './invoiceItems.entity';
 import { InvoicePaymentsEntity } from '../../payments/entities/invoicePayments.entity';
 import { DecimalTransformer } from 'src/common/transformers/decimal.transformer';
+import { OfflineGrantEntity } from 'src/offline-sales/entities/offline-grant.entity';
 export enum InvoiceStatus {
   DRAFT = 'DRAFT',
   SENT = 'SENT',
@@ -180,6 +181,13 @@ export class InvoiceEntity {
   @Column({ name: 'offline_device_id', type: 'uuid', nullable: true })
   offlineDeviceId: string | null;
 
+  @Column({ name: 'offline_grant_id', type: 'uuid', nullable: true })
+  offlineGrantId: string | null;
+
+  @ManyToOne(() => OfflineGrantEntity, { nullable: true, onDelete: 'RESTRICT' })
+  @JoinColumn({ name: 'offline_grant_id' })
+  offlineGrant: OfflineGrantEntity | null;
+
   @Column({ name: 'offline_sequence', type: 'int', nullable: true })
   offlineSequence: number | null;
 
@@ -195,10 +203,10 @@ export class InvoiceEntity {
   deviceCreatedAt: Date | null;
 
   @Column({ name: 'invoice_date', type: 'date', default: () => 'CURRENT_DATE' })
-  invoiceDate: Date;
+  invoiceDate: Date | string;
 
   @Column({ name: 'due_date', type: 'date' })
-  dueDate: Date;
+  dueDate: Date | string;
 
   @Column({ name: 'notes', type: 'text', nullable: true })
   notes: string;

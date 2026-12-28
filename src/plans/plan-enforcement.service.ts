@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { MoreThanOrEqual, Repository, EntityManager } from 'typeorm';
+import { MoreThanOrEqual, Repository, EntityManager, IsNull } from 'typeorm';
 
 import {
   BusinessSubscriptionEntity,
@@ -99,6 +99,7 @@ export class PlanEnforcementService {
         return invoices.count({
           where: {
             businessId,
+            offlineGrantId: IsNull(),
             ...(startDate ? { createdAt: MoreThanOrEqual(startDate) } : {}),
           },
         });

@@ -2,6 +2,7 @@ import { Body, Controller, Post } from '@nestjs/common';
 import { ActiveUser } from 'src/common/decorators/active-user.decorator';
 import { BusinessId } from 'src/common/decorators/business-id.decorator';
 import { SyncOfflineInvoiceDto } from './dto/sync-offline-invoice.dto';
+import { IssueOfflineGrantDto } from './dto/issue-offline-grant.dto';
 import { OfflineSalesService } from './offline-sales.service';
 import { ApiOperation, ApiResponse } from '@nestjs/swagger';
 
@@ -20,6 +21,19 @@ export class OfflineSalesController {
     @ActiveUser() user: { sub: string },
   ) {
     return this.offlineSalesService.registerDevice(
+      businessId,
+      Number(user.sub),
+    );
+  }
+
+  @Post('grants')
+  issueGrant(
+    @Body() dto: IssueOfflineGrantDto,
+    @BusinessId() businessId: string,
+    @ActiveUser() user: { sub: string },
+  ) {
+    return this.offlineSalesService.issueGrant(
+      dto,
       businessId,
       Number(user.sub),
     );

@@ -24,6 +24,11 @@ import { PassThrough } from 'node:stream';
 import { VatEngineService } from 'src/vat-engine/vat-engine.service';
 import type { PreviewVatBillDto } from 'src/invoice_items/dto/preview_vat_bill.dto';
 import type { OfflineInvoiceContext } from 'src/offline-sales/types/offline-invoice-context';
+import { OfflineGrantEntity } from 'src/offline-sales/entities/offline-grant.entity';
+import {
+  businessDay,
+  businessMonth,
+} from 'src/offline-sales/offline-grace-policy';
 @Injectable()
 export class InvoiceItemsService {
   constructor(
@@ -162,11 +167,42 @@ export class InvoiceItemsService {
         }
       }
 
-      await this.planEnforcementService.checkPlanLimit(
-        businessId,
-        PlanFeature.Create_Invoice,
-        queryRunner.manager,
-      );
+      let grant: OfflineGrantEntity | null = null;
+      if (offline) {
+        grant = await queryRunner.manager.findOne(OfflineGrantEntity, {
+          where: {
+            id: offline.grantId,
+            businessId,
+            deviceId: offline.deviceId,
+          },
+          relations: { device: true },
+        });
+        if (!grant || !grant.device.isActive) {
+          throw new ForbiddenException(
+            'Offline grant is not valid for this device',
+          );
+        }
+        if (
+          !Number.isFinite(offline.deviceCreatedAt.getTime()) ||
+          grant.period !== businessMonth(offline.deviceCreatedAt) ||
+          offline.deviceCreatedAt.getTime() <
+            grant.createdAt.getTime() - 5 * 60_000 ||
+          offline.deviceCreatedAt.getTime() > Date.now() + 5 * 60_000
+        ) {
+          throw new ConflictException(
+            'Bill date is outside the offline grant period',
+          );
+        }
+        if (grant.used >= grant.allocated) {
+          throw new ForbiddenException('Offline grant has no remaining bills');
+        }
+      } else {
+        await this.planEnforcementService.checkPlanLimit(
+          businessId,
+          PlanFeature.Create_Invoice,
+          queryRunner.manager,
+        );
+      }
 
       const businessCustomer = await queryRunner.manager.findOne(
         BusinessCustomer,
@@ -226,10 +262,23 @@ export class InvoiceItemsService {
 
       const duePaisa = totalPaisa - paidPaisa;
 
+      const offlineDates = offline
+        ? (() => {
+            const invoiceDate = businessDay(offline.deviceCreatedAt);
+            const dueDate = new Date(
+              Date.parse(`${invoiceDate}T00:00:00.000Z`) + 30 * 86_400_000,
+            )
+              .toISOString()
+              .slice(0, 10);
+            return { invoiceDate, dueDate };
+          })()
+        : {};
+
       const invoice = queryRunner.manager.create(InvoiceEntity, {
         business,
         customer: businessCustomer.customer,
         notes: payload.notes,
+        ...offlineDates,
 
         priceMode: business.defaultPriceMode,
         vatRegistrationStatus: business.vatRegistrationStatus,
@@ -255,6 +304,7 @@ export class InvoiceItemsService {
         invoiceNumber: offline?.invoiceNumber,
         clientInvoiceId: offline?.clientInvoiceId ?? null,
         offlineDeviceId: offline?.deviceId ?? null,
+        offlineGrantId: offline?.grantId ?? null,
         offlineSequence: offline?.offlineSequence ?? null,
         offlinePayloadHash: offline?.payloadHash ?? null,
         deviceCreatedAt: offline?.deviceCreatedAt ?? null,
@@ -290,10 +340,15 @@ export class InvoiceItemsService {
           amountPaid: paidPaisa / 100,
           paymentMethod: payload.payment_method as PaymentMethod,
           paymentReference: payload.payment_reference,
-          receivedAt: new Date(),
+          receivedAt: offline?.deviceCreatedAt ?? new Date(),
         });
 
         await queryRunner.manager.save(payment);
+      }
+
+      if (grant) {
+        grant.used += 1;
+        await queryRunner.manager.save(grant);
       }
 
       await queryRunner.commitTransaction();

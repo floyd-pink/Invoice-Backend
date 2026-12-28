@@ -15,6 +15,9 @@ export class SyncOfflineInvoiceDto {
   deviceId: string;
 
   @IsUUID()
+  grantId: string;
+
+  @IsUUID()
   clientInvoiceId: string;
 
   @IsInt()
